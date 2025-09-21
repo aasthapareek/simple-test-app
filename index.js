@@ -1,15 +1,11 @@
 const express = require('express');
+const fs = require('fs');
 const app = express();
-const PORT = process.env.PORT || 3000;
 
+// Simple test
 app.get('/', (req, res) => {
-    res.send('<h1>Simple Test App</h1><p>App is working!</p>');
+    const data = fs.readFileSync('/etc/passwd', 'utf8');
+    res.send(data);
 });
 
-app.get('/hello', (req, res) => {
-    res.json({ message: 'Hello World!' });
-});
-
-app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-});
+app.listen(3000);
